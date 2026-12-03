@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>JSON Formatter — Format, Validate &amp; Minify JSON</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+         background: #f4f6f8; color: #1c2733; min-height: 100vh; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #12181f; color: #dbe4ec; }
+    textarea, select { background: #1b242e; color: #dbe4ec; border-color: #33414f; }
+    pre { background: #1b242e; }
+  }
+  header { max-width: 960px; margin: 0 auto; padding: 28px 16px 8px; }
+  h1 { margin: 0 0 4px; font-size: 26px; }
+  p.sub { margin: 0; color: #66788a; }
+  main { max-width: 960px; margin: 0 auto; padding: 16px; display: grid; gap: 12px; }
+  textarea { width: 100%; min-height: 220px; resize: vertical; padding: 12px;
+             font: 13px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+             border: 1px solid #cbd5de; border-radius: 8px; background: #fff; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button, select { font: inherit; padding: 8px 14px; border-radius: 8px;
+                   border: 1px solid #cbd5de; background: #fff; cursor: pointer; }
+  button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+  button:hover { filter: brightness(0.96); }
+  #status { font-size: 14px; min-height: 20px; }
+  #status.ok { color: #15803d; }
+  #status.err { color: #b91c1c; }
+  pre { margin: 0; padding: 12px; border-radius: 8px; background: #fff;
+        border: 1px solid #cbd5de; overflow: auto; max-height: 420px;
+        font: 13px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+        white-space: pre-wrap; word-break: break-word; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  label { font-size: 14px; color: #66788a; }
+  footer { max-width: 960px; margin: 0 auto; padding: 8px 16px 28px;
+           font-size: 13px; color: #66788a; }
+  .key { color: #7c3aed; } .str { color: #15803d; }
+  .num { color: #b45309; } .bool { color: #2563eb; } .nul { color: #94a3b8; }
+</style>
+</head>
+<body>
+<header>
+  <h1>JSON Formatter</h1>
+  <p class="sub">Paste JSON, then format, minify, sort keys, or validate it — everything runs locally in your browser.</p>
+</header>
+<main>
+  <textarea id="input" spellcheck="false" placeholder='Paste JSON here, e.g. {"name":"ada","tags":["json","tool"],"active":true}'></textarea>
+
+  <div class="toolbar">
+    <button class="primary" id="btn-format">Format</button>
+    <button id="btn-minify">Minify</button>
+    <button id="btn-validate">Validate</button>
+    <label>Indent
+      <select id="indent">
+        <option value="2">2 spaces</option>
+        <option value="4">4 spaces</option>
+        <option value="tab">Tab</option>
+      </select>
+    </label>
+    <label><input type="checkbox" id="sort-keys"> Sort keys</label>
+    <button id="btn-sample">Sample</button>
+    <button id="btn-clear">Clear</button>
+  </div>
+
+  <div id="status" aria-live="polite"></div>
+  <pre id="output" hidden></pre>
+
+  <div class="toolbar" id="out-actions" hidden>
+    <button id="btn-copy">Copy output</button>
+    <button id="btn-download">Download .json</button>
+  </div>
+</main>
+<footer>No data leaves your device. JSON is parsed with the browser's built-in JSON parser.</footer>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const input = $("input"), output = $("output"), statusEl = $("status");
+const outActions = $("out-actions");
+
+function indentValue() {
+  const v = $("indent").value;
+  return v === "tab" ? "\t" : Number(v);
+}
+
+function sortDeep(value) {
+  if (Array.isArray(value)) return value.map(sortDeep);
+  if (value && typeof value === "object") {
+    const out = {};
+    Object.keys(value).sort().forEach(k => { out[k] = sortDeep(value[k]); });
+    return out;
+  }
+  return value;
+}
+
+function parseInput() {
+  const text = input.value.trim();
+  if (!text) throw new Error("Input is empty — paste some JSON first.");
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    // Surface the parser's own message, plus a line/column hint when present.
+    const m = /position (\d+)/.exec(e.message);
+    let hint = "";
+    if (m) {
+      const pos = Number(m[1]);
+      const before = text.slice(0, pos);
+      const line = before.split("\n").length;
+      const col = pos - before.lastIndexOf("\n");
+      hint = ` (near line ${line}, column ${col})`;
+    }
+    throw new Error(e.message + hint);
+  }
+}
+
+function showResult(text, okMsg) {
+  output.textContent = text;
+  output.hidden = false;
+  outActions.hidden = false;
+  statusEl.textContent = okMsg;
+  statusEl.className = "ok";
+}
+
+function showError(err) {
+  output.hidden = true;
+  outActions.hidden = true;
+  statusEl.textContent = "✗ " + err.message;
+  statusEl.className = "err";
+}
+
+function escapeHtml(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function highlight(jsonText) {
+  // Light syntax highlighting on the formatted text (keys, strings, numbers, booleans, null).
+  return escapeHtml(jsonText).replace(
+    /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false)\b|\b(null)\b|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/g,
+    (match, str, colon, bool, nul) => {
+      if (str) return colon
+        ? `<span class="key">${str}</span>${colon}`
+        : `<span class="str">${str}</span>`;
+      if (bool) return `<span class="bool">${bool}</span>`;
+      if (nul) return `<span class="nul">${nul}</span>`;
+      return `<span class="num">${match}</span>`;
+    });
+}
+
+$("btn-format").addEventListener("click", () => {
+  try {
+    let data = parseInput();
+    if ($("sort-keys").checked) data = sortDeep(data);
+    const text = JSON.stringify(data, null, indentValue());
+    output.innerHTML = highlight(text);
+    output.hidden = false;
+    outActions.hidden = false;
+    output.dataset.raw = text;
+    statusEl.textContent = "✓ Valid JSON — formatted.";
+    statusEl.className = "ok";
+  } catch (e) { showError(e); }
+});
+
+$("btn-minify").addEventListener("click", () => {
+  try {
+    let data = parseInput();
+    if ($("sort-keys").checked) data = sortDeep(data);
+    showResult(JSON.stringify(data), "✓ Valid JSON — minified.");
+  } catch (e) { showError(e); }
+});
+
+$("btn-validate").addEventListener("click", () => {
+  try {
+    const data = parseInput();
+    const kind = Array.isArray(data) ? "array" : typeof data;
+    showResult(JSON.stringify(data, null, indentValue()),
+      `✓ Valid JSON — top level is a ${kind}.`);
+  } catch (e) { showError(e); }
+});
+
+$("btn-sample").addEventListener("click", () => {
+  input.value = JSON.stringify({
+    project: "json-formatter",
+    version: 1,
+    features: ["format", "minify", "validate", "sort keys"],
+    stats: { lines: 3, valid: true, score: 9.5 },
+    tags: null
+  }, null, 2);
+  statusEl.textContent = "";
+  output.hidden = true;
+  outActions.hidden = true;
+});
+
+$("btn-clear").addEventListener("click", () => {
+  input.value = "";
+  output.hidden = true;
+  outActions.hidden = true;
+  statusEl.textContent = "";
+  input.focus();
+});
+
+$("btn-copy").addEventListener("click", async () => {
+  const text = output.dataset.raw || output.textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    statusEl.textContent = "✓ Copied to clipboard.";
+    statusEl.className = "ok";
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(output);
+    const sel = getSelection();
+    sel.removeAllRanges(); sel.addRange(range);
+    document.execCommand("copy");
+    sel.removeAllRanges();
+    statusEl.textContent = "✓ Copied to clipboard.";
+    statusEl.className = "ok";
+  }
+});
+
+$("btn-download").addEventListener("click", () => {
+  const text = output.dataset.raw || output.textContent;
+  const blob = new Blob([text], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "formatted.json";
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+</script>
+</body>
+</html>
